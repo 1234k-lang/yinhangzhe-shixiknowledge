@@ -6,7 +6,6 @@
    把运行时生成的相对链接解析为子站绝对路径。 */
 (function () {
   var PREFIX = "/yinhangzhe-shixiknowledge";
-  var HOME_TITLE = "引航者知识库";
   function resolveRel(href) {
     var slug = (document.body && document.body.dataset && document.body.dataset.slug) || "";
     var parts = slug.split("/").filter(function (x) { return x; });
@@ -16,7 +15,6 @@
     if (rest.indexOf("./") === 0) { rest = rest.slice(2); }
     else if (rest === "..") { rest = ""; ups += 1; }
     else if (rest === ".") { rest = ""; }
-    if (rest === HOME_TITLE) return PREFIX + "/";
     if (ups > parts.length) ups = parts.length;
     var segs = parts.slice(0, parts.length - ups);
     if (rest) segs.push(rest);
@@ -59,9 +57,11 @@
       }
     }
   }
-  var SLUGSET = null;
+  var SLUGSET = null, SLUG_LOADING = false;
+  /* 搜索只在用户真正打开时才需要全量 slug 表（约 1.5MB），避免每页无谓拉取 */
   function loadSlugs() {
-    if (SLUGSET) return;
+    if (SLUGSET || SLUG_LOADING) return;
+    SLUG_LOADING = true;
     try {
       fetch(PREFIX + "/static/contentIndex.json")
         .then(function (r) { return r.json(); })
@@ -70,24 +70,41 @@
           Object.keys(d).forEach(function (k) { SLUGSET[PREFIX + "/" + k] = 1; });
           fixAll();
         })
-        .catch(function () {});
-    } catch (e) {}
+        .catch(function () { SLUG_LOADING = false; });
+    } catch (e) { SLUG_LOADING = false; }
   }
   var timer = null;
   function schedule() {
     if (timer) return;
     timer = setTimeout(function () { timer = null; fixAll(); }, 60);
   }
+  /* 搜索交互出现时再绑定：slug 表只在用户真正搜索时才加载 */
+  function bindSearch() {
+    var bar = document.getElementById("search-bar");
+    if (bar && !bar.dataset.slugBound) {
+      bar.dataset.slugBound = "1";
+      bar.addEventListener("focus", loadSlugs);
+      bar.addEventListener("input", loadSlugs);
+    }
+    var btns = document.querySelectorAll(".search-button");
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].dataset.slugBound) continue;
+      btns[i].dataset.slugBound = "1";
+      btns[i].addEventListener("pointerdown", loadSlugs);
+      btns[i].addEventListener("focus", loadSlugs);
+    }
+  }
   function boot() {
     fixAll();
-    loadSlugs();
     injectBackLink();
+    bindSearch();
     if (window.MutationObserver) {
+      /* 只观察节点增删：搜索与 explorer 渲染新链接时才需要修正；
+         不再监听 href 属性，避免自身改写回调与输入时反复全量扫描。 */
       new MutationObserver(schedule).observe(document.body, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ["href"]
+        childList: true, subtree: true
       });
     }
-    setInterval(fixAll, 2000);
   }
   /* SPA 导航后同步 <base>，保证运行时相对链接按"无尾斜杠"语义解析 */
   function syncBase() {
@@ -109,7 +126,6 @@
     var a = document.createElement("a");
     a.className = "back-to-main";
     a.href = "https://1234k-lang.github.io/langjian-knowledge/";
-    a.setAttribute("routerIgnore", "");
     a.textContent = "← 返回引航者主站";
     a.style.cssText = "display:inline-block;margin:.15rem 0 .7rem;padding:.28rem .6rem;"
       + "border:1px solid var(--lightgray);border-radius:.4rem;font-size:.78rem;"
@@ -123,7 +139,7 @@
   } else {
     boot();
   }
-  document.addEventListener("nav", function () { schedule(); injectBackLink(); });
+  document.addEventListener("nav", function () { schedule(); injectBackLink(); bindSearch(); });
   /* 强制整页跳转到主站：Quartz router 会把同域跨目录链接当站内页做 SPA 替换，
      导致目标站点的脚本不执行。捕获阶段截断事件，交给浏览器默认导航。 */
   document.addEventListener("click", function (e) {

@@ -445,12 +445,34 @@
       .detail-panel.open { transform: translateY(0); }
       .legend { display: none; }
     }
+    /* 返回入口：本页不加载 Quartz 布局与 prescript，需自带导航 */
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface2);
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.4;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: border-color .2s, color .2s;
+    }
+    .back-link:hover { border-color: var(--accent); color: var(--accent); }
+    .back-link.main { color: var(--text-muted); }
+    @media (max-width: 480px) {
+      .back-link { padding: 4px 8px; font-size: 12px; }
+    }
   </style>
 </head>
 <body>
 
 <!-- 顶部工具栏 -->
 <div class="toolbar">
+  <a class="back-link" href="/yinhangzhe-shixiknowledge/">← 返回引航者知识库</a>
+  <a class="back-link main" href="https://1234k-lang.github.io/langjian-knowledge/">返回引航者主站</a>
   <div class="toolbar-title">🗺️ 城市就业地图<span>点击城市查看就业详情</span></div>
   <div class="search-wrap">
     <span class="search-icon">🔍</span>
@@ -546,7 +568,7 @@ function getBasePath() {
 async function loadData() {
   try {
     // 加载城市数据
-    const res = await fetch('/yinhangzhe-shixiknowledge/static/cities_data.json');
+    const res = await fetch('./cities_data.json');
     allCities = await res.json();
     filteredCities = [...allCities];
     document.getElementById('stat-total').textContent = allCities.length;
@@ -557,7 +579,7 @@ async function loadData() {
 
   try {
     // 加载中国地图 GeoJSON（本地文件，无跨域限制）
-    const geoRes = await fetch('/yinhangzhe-shixiknowledge/static/china_geo.json');
+    const geoRes = await fetch('./china_geo.json');
     const geoData = await geoRes.json();
     echarts.registerMap('china', geoData);
     geoLoaded = true;
