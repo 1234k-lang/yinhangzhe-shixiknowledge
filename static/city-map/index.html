@@ -863,8 +863,8 @@ function bootstrap() {
   var markedReady  = typeof marked  !== 'undefined';
 
   var tasks = [];
-  if (!echartsReady) tasks.push(loadScript('https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js'));
-  if (!markedReady)  tasks.push(loadScript('https://cdn.jsdelivr.net/npm/marked@9.1.6/marked.min.js'));
+  if (!echartsReady) tasks.push(loadScript('./vendor/echarts.min.js'));
+  if (!markedReady)  tasks.push(loadScript('./vendor/marked.min.js'));
 
   Promise.all(tasks).then(function() {
     loadData();

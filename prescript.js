@@ -78,26 +78,23 @@
     if (timer) return;
     timer = setTimeout(function () { timer = null; fixAll(); }, 60);
   }
-  /* 搜索交互出现时再绑定：slug 表只在用户真正搜索时才加载 */
-  function bindSearch() {
-    var bar = document.getElementById("search-bar");
-    if (bar && !bar.dataset.slugBound) {
-      bar.dataset.slugBound = "1";
-      bar.addEventListener("focus", loadSlugs);
-      bar.addEventListener("input", loadSlugs);
-    }
-    var btns = document.querySelectorAll(".search-button");
-    for (var i = 0; i < btns.length; i++) {
-      if (btns[i].dataset.slugBound) continue;
-      btns[i].dataset.slugBound = "1";
-      btns[i].addEventListener("pointerdown", loadSlugs);
-      btns[i].addEventListener("focus", loadSlugs);
-    }
-  }
+  /* 搜索入口用事件委托：输入框是 class="search-bar"（无 id），
+     且 SPA 翻页会重建节点，委托监听不必重复绑定。 */
+  document.addEventListener("focusin", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("search-bar")) loadSlugs();
+  }, true);
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("search-bar")) loadSlugs();
+  }, true);
+  document.addEventListener("pointerdown", function (e) {
+    var t = e.target;
+    if (t && t.closest && t.closest(".search-button")) loadSlugs();
+  }, true);
   function boot() {
     fixAll();
     injectBackLink();
-    bindSearch();
     if (window.MutationObserver) {
       /* 只观察节点增删：搜索与 explorer 渲染新链接时才需要修正；
          不再监听 href 属性，避免自身改写回调与输入时反复全量扫描。 */
@@ -139,7 +136,7 @@
   } else {
     boot();
   }
-  document.addEventListener("nav", function () { schedule(); injectBackLink(); bindSearch(); });
+  document.addEventListener("nav", function () { schedule(); injectBackLink(); });
   /* 强制整页跳转到主站：Quartz router 会把同域跨目录链接当站内页做 SPA 替换，
      导致目标站点的脚本不执行。捕获阶段截断事件，交给浏览器默认导航。 */
   document.addEventListener("click", function (e) {
