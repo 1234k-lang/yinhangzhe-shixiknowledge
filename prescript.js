@@ -122,7 +122,7 @@
     if (!title) return;
     var a = document.createElement("a");
     a.className = "back-to-main";
-    a.href = "https://1234k-lang.github.io/langjian-knowledge/";
+    a.href = "https://1234k-lang.github.io/yinhangzhe-knowledge/";
     a.textContent = "← 返回引航者主站";
     a.style.cssText = "display:inline-block;margin:.15rem 0 .7rem;padding:.28rem .6rem;"
       + "border:1px solid var(--lightgray);border-radius:.4rem;font-size:.78rem;"
@@ -141,7 +141,7 @@
      导致目标站点的脚本不执行。捕获阶段截断事件，交给浏览器默认导航。 */
   document.addEventListener("click", function (e) {
     var t = e.target;
-    var a = t && t.closest ? t.closest('a[href*="langjian-knowledge"]') : null;
+    var a = t && t.closest ? t.closest('a[href*="yinhangzhe-knowledge"]') : null;
     if (!a) return;
     e.stopImmediatePropagation();
   }, true);
