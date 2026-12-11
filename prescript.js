@@ -109,6 +109,7 @@
     var a = document.createElement("a");
     a.className = "back-to-main";
     a.href = "https://1234k-lang.github.io/langjian-knowledge/";
+    a.setAttribute("routerIgnore", "");
     a.textContent = "← 返回引航者主站";
     a.style.cssText = "display:inline-block;margin:.15rem 0 .7rem;padding:.28rem .6rem;"
       + "border:1px solid var(--lightgray);border-radius:.4rem;font-size:.78rem;"
