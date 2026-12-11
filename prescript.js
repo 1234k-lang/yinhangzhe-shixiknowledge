@@ -81,6 +81,7 @@
   function boot() {
     fixAll();
     loadSlugs();
+    injectBackLink();
     if (window.MutationObserver) {
       new MutationObserver(schedule).observe(document.body, {
         childList: true, subtree: true, attributes: true, attributeFilter: ["href"]
@@ -99,10 +100,27 @@
     b.setAttribute("href", href);
   }
   document.addEventListener("nav", syncBase);
+  /* 侧边栏注入「返回主站」入口（主站首页已有进入本子站的卡片） */
+  function injectBackLink() {
+    var sidebar = document.querySelector(".left.sidebar");
+    if (!sidebar || sidebar.querySelector(".back-to-main")) return;
+    var title = sidebar.querySelector(".page-title");
+    if (!title) return;
+    var a = document.createElement("a");
+    a.className = "back-to-main";
+    a.href = "https://1234k-lang.github.io/langjian-knowledge/";
+    a.textContent = "← 返回引航者主站";
+    a.style.cssText = "display:inline-block;margin:.15rem 0 .7rem;padding:.28rem .6rem;"
+      + "border:1px solid var(--lightgray);border-radius:.4rem;font-size:.78rem;"
+      + "line-height:1.5;color:var(--darkgray);text-decoration:none;background:var(--light);";
+    a.addEventListener("mouseenter", function () { a.style.borderColor = "var(--secondary)"; });
+    a.addEventListener("mouseleave", function () { a.style.borderColor = "var(--lightgray)"; });
+    title.insertAdjacentElement("afterend", a);
+  }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot);
   } else {
     boot();
   }
-  document.addEventListener("nav", schedule);
+  document.addEventListener("nav", function () { schedule(); injectBackLink(); });
 })();
