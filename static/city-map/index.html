@@ -466,6 +466,7 @@
       .back-link { padding: 4px 8px; font-size: 12px; }
     }
   </style>
+  <link rel="preload" as="script" href="./vendor/echarts.min.js"/>
 </head>
 <body>
 
@@ -565,28 +566,22 @@ function getBasePath() {
   return 'https://1234k-lang.github.io/yinhangzhe-shixiknowledge';
 }
 
-async function loadData() {
-  try {
-    // 加载城市数据
-    const res = await fetch('./cities_data.json');
-    allCities = await res.json();
-    filteredCities = [...allCities];
+function loadData(cities, geoData) {
+  if (typeof echarts === 'undefined') { console.error('ECharts 未加载，地图无法渲染'); return; }
+  if (cities) {
+    allCities = cities;
+    filteredCities = cities.slice();
     document.getElementById('stat-total').textContent = allCities.length;
     document.getElementById('stat-filtered').textContent = allCities.length;
-  } catch(e) {
-    console.error('城市数据加载失败:', e);
+  } else {
+    console.error('城市数据加载失败');
   }
-
-  try {
-    // 加载中国地图 GeoJSON（本地文件，无跨域限制）
-    const geoRes = await fetch('./china_geo.json');
-    const geoData = await geoRes.json();
+  if (geoData) {
     echarts.registerMap('china', geoData);
     geoLoaded = true;
-  } catch(e) {
-    console.error('地图数据加载失败:', e);
+  } else {
+    console.error('地图数据加载失败');
   }
-
   initChart();
 }
 
@@ -866,10 +861,17 @@ function bootstrap() {
   if (!echartsReady) tasks.push(loadScript('./vendor/echarts.min.js'));
   if (!markedReady)  tasks.push(loadScript('./vendor/marked.min.js'));
 
-  Promise.all(tasks).then(function() {
-    loadData();
+  // 脚本与两份数据并行加载：原先城市/地图两次 fetch 串行，首屏要等三段
+  var citiesTask = fetch('./cities_data.json').then(function(r) { return r.json(); })
+    .catch(function(e) { console.error('城市数据加载失败:', e); return null; });
+  var geoTask = fetch('./china_geo.json').then(function(r) { return r.json(); })
+    .catch(function(e) { console.error('地图数据加载失败:', e); return null; });
+
+  Promise.all(tasks.concat([citiesTask, geoTask])).then(function(all) {
+    loadData(all[all.length - 2], all[all.length - 1]);
   }).catch(function(e) {
     console.error('依赖脚本加载失败:', e);
+    loadData(null, null);
   });
 }
 

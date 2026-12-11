@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://1234k-lang.github.io/yinhangzhe-shixiknowledge/sitemap.xml
