@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>城市就业地图 — 引航者知识库</title>
-  <!-- ECharts 和 marked 通过动态脚本加载，确保 Quartz SPA 注入时也能正确执行 -->
+  <!-- 纯原生 SVG 渲染：省界数据在 map_paths.js（约 70KB），无第三方图表库 -->
   <style>
     :root {
       --bg: #0f1117;
@@ -466,7 +466,6 @@
       .back-link { padding: 4px 8px; font-size: 12px; }
     }
   </style>
-  <link rel="preload" as="script" href="./vendor/echarts.min.js"/>
 </head>
 <body>
 
@@ -527,249 +526,337 @@
   <div class="tooltip-level" id="tt-level"></div>
 </div>
 
+<script src="./map_paths.js"></script>
 <script>
-// ── 数据加载 ──
-let allCities = [];
-let filteredCities = [];
-let currentFilter = '全部';
-let chart = null;
-let geoLoaded = false;
+// ── 状态 ──
+var allCities = [];
+var filteredCities = [];
+var currentFilter = '全部';
+var docCache = {};
+var svgEl = null, gCity = null, cityNodes = [];
+var vb = null, mapW = 1000, mapH = 996;
+var dragState = null, moved = false;
 
-const LEVEL_COLORS = {
-  '一线城市':  '#ff6b6b',
+var LEVEL_COLORS = {
+  '一线城市': '#ff6b6b',
   '新一线城市': '#ff9f43',
-  '二线城市':  '#48dbfb',
-  '三线城市':  '#1dd1a1',
-  '四线城市':  '#a29bfe',
-  '其他城市':  '#636e72',
+  '二线城市': '#48dbfb',
+  '三线城市': '#1dd1a1',
+  '四线城市': '#a29bfe',
+  '其他城市': '#636e72'
 };
-const LEVEL_SIZES = {
-  '一线城市': 18,
-  '新一线城市': 14,
-  '二线城市': 10,
-  '三线城市': 8,
-  '四线城市': 6,
-  '其他城市': 5,
+var LEVEL_SIZES = {
+  '一线城市': 9,
+  '新一线城市': 7.8,
+  '二线城市': 6.4,
+  '三线城市': 5.4,
+  '四线城市': 4.8,
+  '其他城市': 4.2
 };
+var NS = 'http://www.w3.org/2000/svg';
 
-// 知识库根路径：自动识别当前域名，兼容本地预览和 Cloudflare Pages 部署
 function getBasePath() {
-  const host = window.location.hostname;
-  // 本地预览时（localhost 或沙盒域名），使用相对路径
-  if (host === 'localhost' || host === '127.0.0.1' || host.includes('manus.computer')) {
-    // 从 /city-map/ 往上一级就是知识库根目录
-    const path = window.location.pathname;
-    const match = path.match(/^(.*?)\/city-map/);
-    return match ? (match[1] || '') : '';
-  }
-  // 生产环境：使用知识库域名的绝对路径
-  return 'https://1234k-lang.github.io/yinhangzhe-shixiknowledge';
+  return location.pathname.replace(/\/static\/city-map\/.*$/, '');
 }
 
-function loadData(cities, geoData) {
-  if (typeof echarts === 'undefined') { console.error('ECharts 未加载，地图无法渲染'); return; }
-  if (cities) {
-    allCities = cities;
-    filteredCities = cities.slice();
-    document.getElementById('stat-total').textContent = allCities.length;
-    document.getElementById('stat-filtered').textContent = allCities.length;
-  } else {
-    console.error('城市数据加载失败');
+// ── 精简 Markdown 渲染（替代 36KB 的 marked，首屏不再依赖第三方库）──
+function escHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function inlineMd(s) {
+  s = escHtml(s);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s = s.replace(/&lt;br\s*\/?&gt;/g, '<br>');
+  return s;
+}
+function renderMarkdown(md) {
+  md = md.replace(/^---[\s\S]*?---\n?/, '');
+  md = md.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2');
+  md = md.replace(/\[\[([^\]]+)\]\]/g, '$1');
+  var lines = md.split(/\r?\n/), out = [], i = 0;
+  while (i < lines.length) {
+    var ln = lines[i];
+    if (/^\s*$/.test(ln)) { i++; continue; }
+    var h = /^(#{1,6})\s+(.*)$/.exec(ln);
+    if (h) {
+      var lv = Math.min(h[1].length, 4);
+      out.push('<h' + lv + '>' + inlineMd(h[2]) + '</h' + lv + '>');
+      i++; continue;
+    }
+    if (/^\s*(---|\*\*\*|___)\s*$/.test(ln)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*\|/.test(ln)) {
+      var rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(lines[i]); i++; }
+      if (rows.length >= 2 && /^\s*\|[\s:|-]+\|\s*$/.test(rows[1])) {
+        out.push('<table><thead><tr>');
+        rows[0].split('|').slice(1, -1).forEach(function (c) {
+          out.push('<th>' + inlineMd(c.trim()) + '</th>');
+        });
+        out.push('</tr></thead><tbody>');
+        for (var r = 2; r < rows.length; r++) {
+          out.push('<tr>');
+          rows[r].split('|').slice(1, -1).forEach(function (c) {
+            out.push('<td>' + inlineMd(c.trim()) + '</td>');
+          });
+          out.push('</tr>');
+        }
+        out.push('</tbody></table>');
+      } else {
+        out.push('<p>' + rows.map(inlineMd).join('<br>') + '</p>');
+      }
+      continue;
+    }
+    if (/^\s*>/.test(ln)) {
+      var q = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) {
+        q.push(lines[i].replace(/^\s*>\s?/, '')); i++;
+      }
+      out.push('<blockquote>' + q.map(inlineMd).join('<br>') + '</blockquote>');
+      continue;
+    }
+    if (/^\s*([-*+]|\d+\.)\s+/.test(ln)) {
+      var ordered = /^\s*\d+\./.test(ln), tag = ordered ? 'ol' : 'ul';
+      out.push('<' + tag + '>');
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+        out.push('<li>' + inlineMd(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, '')) + '</li>');
+        i++;
+      }
+      out.push('</' + tag + '>');
+      continue;
+    }
+    var para = [];
+    while (i < lines.length && !/^\s*$/.test(lines[i]) &&
+           !/^#{1,6}\s/.test(lines[i]) && !/^\s*\|/.test(lines[i]) &&
+           !/^\s*>/.test(lines[i]) && !/^\s*([-*+]|\d+\.)\s+/.test(lines[i]) &&
+           !/^\s*(---|\*\*\*|___)\s*$/.test(lines[i])) {
+      para.push(lines[i]); i++;
+    }
+    out.push('<p>' + para.map(inlineMd).join('<br>') + '</p>');
   }
-  if (geoData) {
-    echarts.registerMap('china', geoData);
-    geoLoaded = true;
-  } else {
-    console.error('地图数据加载失败');
-  }
-  initChart();
+  return out.join('\n');
 }
 
-// ── 初始化 ECharts ──
-function initChart() {
-  const dom = document.getElementById('map');
-  chart = echarts.init(dom, null, { renderer: 'canvas' });
-
-  // 修复 SPA 首次跳转时容器尺寸为 0 导致地图空白的问题：
-  // 用 requestAnimationFrame + setTimeout 双重延迟，确保 DOM 布局完成后再 resize
-  requestAnimationFrame(() => {
-    chart && chart.resize();
-    setTimeout(() => { chart && chart.resize(); }, 100);
-    setTimeout(() => { chart && chart.resize(); }, 400);
-  });
-
-  renderChart();
-
-  chart.on('click', 'series.effectScatter', function(params) {
-    const city = allCities.find(c => c.name === params.name);
-    if (city) showDetail(city);
-  });
-
-  chart.on('mouseover', 'series.effectScatter', function(params) {
-    const city = allCities.find(c => c.name === params.name);
-    if (city) showTooltip(params.event.event, city);
-  });
-  chart.on('mouseout', 'series.effectScatter', hideTooltip);
-
-  window.addEventListener('resize', () => chart && chart.resize());
+// ── 投影与地图 ──
+function mercY(lat) {
+  return Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+}
+function makeProjection() {
+  var M = window.CITY_MAP;
+  var R = M.w / ((M.lon1 - M.lon0) * Math.PI / 180);
+  var my0 = mercY(M.lat1);
+  return function (lon, lat) {
+    return [(lon - M.lon0) * Math.PI / 180 * R, (my0 - mercY(lat)) * R];
+  };
+}
+function applyVB() {
+  svgEl.setAttribute('viewBox', vb.x.toFixed(2) + ' ' + vb.y.toFixed(2) + ' ' + vb.w.toFixed(2) + ' ' + vb.h.toFixed(2));
+}
+function clampVB() {
+  vb.w = Math.max(mapW / 9, Math.min(mapW, vb.w));
+  vb.h = vb.w * (mapH / mapW);
+  vb.x = Math.max(0, Math.min(mapW - vb.w, vb.x));
+  vb.y = Math.max(0, Math.min(mapH - vb.h, vb.y));
 }
 
-function buildScatterData(cities) {
-  const groups = {};
-  for (const c of cities) {
-    if (!groups[c.level]) groups[c.level] = [];
-    groups[c.level].push({ name: c.name, value: [...c.coords, c.level], city: c });
+function initMap(cities) {
+  var M = window.CITY_MAP;
+  mapW = M.w; mapH = M.h;
+  var host = document.getElementById('map');
+  host.innerHTML = '';
+  svgEl = document.createElementNS(NS, 'svg');
+  svgEl.setAttribute('viewBox', '0 0 ' + mapW + ' ' + mapH);
+  svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  svgEl.style.cssText = 'width:100%;height:100%;display:block;cursor:grab;touch-action:none';
+
+  var gP = document.createElementNS(NS, 'g');
+  M.provs.forEach(function (p) {
+    var path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', p.d);
+    path.setAttribute('fill', '#20243a');
+    path.setAttribute('stroke', '#333a5c');
+    path.setAttribute('stroke-width', '0.7');
+    path.setAttribute('vector-effect', 'non-scaling-stroke');
+    path.setAttribute('fill-rule', 'evenodd');
+    var t = document.createElementNS(NS, 'title');
+    t.textContent = p.n;
+    path.appendChild(t);
+    gP.appendChild(path);
+  });
+  svgEl.appendChild(gP);
+
+  gCity = document.createElementNS(NS, 'g');
+  var proj = makeProjection();
+  cityNodes = cities.map(function (c) {
+    var xy = proj(c.coords[0], c.coords[1]);
+    var r = LEVEL_SIZES[c.level] || 4.2, color = LEVEL_COLORS[c.level] || '#636e72';
+    var circle = document.createElementNS(NS, 'circle');
+    circle.setAttribute('cx', xy[0].toFixed(1));
+    circle.setAttribute('cy', xy[1].toFixed(1));
+    circle.setAttribute('r', r);
+    circle.setAttribute('fill', color);
+    circle.setAttribute('fill-opacity', '0.95');
+    circle.setAttribute('stroke', '#0f1117');
+    circle.setAttribute('stroke-width', '0.8');
+    circle.setAttribute('vector-effect', 'non-scaling-stroke');
+    circle.style.cursor = 'pointer';
+    circle.addEventListener('mouseenter', function (e) { showTooltip(e, c); });
+    circle.addEventListener('mousemove', function (e) {
+      var tt = document.getElementById('tooltip');
+      tt.style.left = (e.clientX + 14) + 'px';
+      tt.style.top = (e.clientY - 10) + 'px';
+    });
+    circle.addEventListener('mouseleave', hideTooltip);
+    circle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (moved) return;
+      showDetail(c);
+    });
+    gCity.appendChild(circle);
+    var label = null;
+    if (c.level === '一线城市' || c.level === '新一线城市') {
+      label = document.createElementNS(NS, 'text');
+      label.setAttribute('x', xy[0].toFixed(1));
+      label.setAttribute('y', (xy[1] - r - 3).toFixed(1));
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('font-size', '11');
+      label.setAttribute('fill', '#aab4c8');
+      label.setAttribute('style', 'pointer-events:none;paint-order:stroke;stroke:#0f1117;stroke-width:2.5px');
+      label.textContent = c.name;
+      gCity.appendChild(label);
+    }
+    return { city: c, circle: circle, label: label };
+  });
+  svgEl.appendChild(gCity);
+  host.appendChild(svgEl);
+
+  vb = { x: 0, y: 0, w: mapW, h: mapH };
+  applyVB();
+  bindZoomPan();
+}
+
+function bindZoomPan() {
+  svgEl.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var rect = svgEl.getBoundingClientRect();
+    var mx = vb.x + (e.clientX - rect.left) / rect.width * vb.w;
+    var my = vb.y + (e.clientY - rect.top) / rect.height * vb.h;
+    var f = e.deltaY < 0 ? 0.82 : 1.22;
+    var nw = Math.max(mapW / 9, Math.min(mapW, vb.w * f));
+    var nh = nw * (mapH / mapW);
+    vb.x = mx - (mx - vb.x) * (nw / vb.w);
+    vb.y = my - (my - vb.y) * (nh / vb.h);
+    vb.w = nw; vb.h = nh;
+    clampVB();
+    applyVB();
+  }, { passive: false });
+
+  svgEl.addEventListener('pointerdown', function (e) {
+    dragState = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
+    moved = false;
+    svgEl.style.cursor = 'grabbing';
+    svgEl.setPointerCapture(e.pointerId);
+  });
+  svgEl.addEventListener('pointermove', function (e) {
+    if (!dragState) return;
+    var rect = svgEl.getBoundingClientRect();
+    var dx = (e.clientX - dragState.x) * vb.w / rect.width;
+    var dy = (e.clientY - dragState.y) * vb.h / rect.height;
+    if (Math.abs(e.clientX - dragState.x) + Math.abs(e.clientY - dragState.y) > 5) moved = true;
+    vb.x = dragState.vx - dx;
+    vb.y = dragState.vy - dy;
+    clampVB();
+    applyVB();
+  });
+  function endDrag() {
+    dragState = null;
+    svgEl.style.cursor = 'grab';
+    setTimeout(function () { moved = false; }, 0);
   }
-  return groups;
+  svgEl.addEventListener('pointerup', endDrag);
+  svgEl.addEventListener('pointercancel', endDrag);
+  svgEl.addEventListener('dblclick', function () {
+    vb = { x: 0, y: 0, w: mapW, h: mapH };
+    applyVB();
+  });
 }
 
 function renderChart() {
-  if (!chart || !geoLoaded) return;
-  const groups = buildScatterData(filteredCities);
-
-  // 城市点 series：全部绑定到 geo 坐标系，缩放时和地图背景保持同步
-  const scatterSeries = [];
-  for (const [level, items] of Object.entries(groups)) {
-    const color = LEVEL_COLORS[level] || '#636e72';
-    const size = LEVEL_SIZES[level] || 5;
-    scatterSeries.push({
-      name: level,
-      type: 'effectScatter',
-      coordinateSystem: 'geo',
-      geoIndex: 0,
-      data: items,
-      symbolSize: size,
-      showEffectOn: 'emphasis',
-      rippleEffect: {
-        brushType: 'stroke',
-        scale: 2.5,
-        period: 3,
-      },
-      itemStyle: {
-        color: color,
-        shadowBlur: 8,
-        shadowColor: color,
-      },
-      emphasis: {
-        scale: true,
-        itemStyle: { color: color, shadowBlur: 20 },
-      },
-      zlevel: 2,
-    });
-  }
-
-  chart.setOption({
-    backgroundColor: '#0f1117',
-    // 只保留一个 geo 组件作为坐标系，地图背景和城市点共用同一个 roam 状态
-    geo: {
-      map: 'china',
-      roam: true,
-      zoom: 1.2,
-      center: [105, 36],
-      itemStyle: {
-        areaColor: '#1a1d2e',
-        borderColor: '#2e3250',
-        borderWidth: 0.8,
-      },
-      emphasis: {
-        itemStyle: { areaColor: '#242840' },
-        label: { show: false },
-      },
-      label: { show: false },
-      // 禁止点击地图区域触发选中状态
-      selectedMode: false,
-    },
-    series: scatterSeries,
-    animation: true,
-    animationDuration: 600,
-  }, true);
+  var keep = {};
+  filteredCities.forEach(function (c) { keep[c.name] = 1; });
+  cityNodes.forEach(function (n) {
+    var on = !!keep[n.city.name];
+    n.circle.style.display = on ? '' : 'none';
+    if (n.label) n.label.style.display = on ? '' : 'none';
+  });
 }
-// ── 详情面板 ───
+
+// ── 详情面板 ──
 function getLevelBadgeClass(level) {
-  const map = {
+  var map = {
     '一线城市': 'badge-tier1',
     '新一线城市': 'badge-tier-new1',
     '二线城市': 'badge-tier2',
     '三线城市': 'badge-tier3',
-    '四线城市': 'badge-tier4',
+    '四线城市': 'badge-tier4'
   };
   return map[level] || 'badge-other';
 }
 
-// 缓存已加载的文档内容
-const docCache = {};
-
-// 将 Markdown 中的 [[wikilink]] 转换为普通文本（避免渲染错误）
-function preprocessMarkdown(md) {
-  // [[链接|显示文字]] -> 显示文字
-  md = md.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2');
-  // [[链接]] -> 链接
-  md = md.replace(/\[\[([^\]]+)\]\]/g, '$1');
-  return md;
-}
-
-async function loadCityDoc(city) {
-  if (!city.docFile) return null;
-  if (docCache[city.docFile]) return docCache[city.docFile];
-  try {
-    // 相对路径：地图在 /static/city-map/，文档在 /static/city-map/docs/
-    const res = await fetch(`./docs/${encodeURIComponent(city.docFile)}`);
-    if (!res.ok) return null;
-    const text = await res.text();
-    docCache[city.docFile] = text;
-    return text;
-  } catch {
-    return null;
-  }
+function loadCityDoc(city) {
+  if (!city.docFile) return Promise.resolve(null);
+  if (docCache[city.docFile]) return Promise.resolve(docCache[city.docFile]);
+  return fetch('./docs/' + encodeURIComponent(city.docFile))
+    .then(function (res) { return res.ok ? res.text() : null; })
+    .then(function (text) {
+      if (text) docCache[city.docFile] = text;
+      return text;
+    })
+    .catch(function () { return null; });
 }
 
 function showDetail(city) {
-  const panel = document.getElementById('detail-panel');
-  const header = document.getElementById('panel-header');
-  const body = document.getElementById('panel-body');
-  const footer = document.getElementById('panel-footer');
-  const btnGoto = document.getElementById('btn-goto');
-  // 构建头部
-  header.innerHTML = `
-    <div class="city-name-big">${city.name}</div>
-    <div class="city-meta">
-      <span class="badge ${getLevelBadgeClass(city.level)}">${city.level}</span>
-      ${city.region ? `<span class="badge badge-region">${city.region}</span>` : ''}
-    </div>
-  `;
-  // 顶部快速信息卡片
-  let quickHtml = '<div class="city-quick-info">';
+  var panel = document.getElementById('detail-panel');
+  var header = document.getElementById('panel-header');
+  var body = document.getElementById('panel-body');
+  var footer = document.getElementById('panel-footer');
+  var btnGoto = document.getElementById('btn-goto');
+
+  header.innerHTML =
+    '<div class="city-name-big">' + escHtml(city.name) + '</div>' +
+    '<div class="city-meta">' +
+      '<span class="badge ' + getLevelBadgeClass(city.level) + '">' + escHtml(city.level) + '</span>' +
+      (city.region ? '<span class="badge badge-region">' + escHtml(city.region) + '</span>' : '') +
+    '</div>';
+
+  var quickHtml = '<div class="city-quick-info">';
   if (city.salary) {
-    quickHtml += `<div class="quick-info-card"><div class="quick-info-label">💰 平均薪资</div><div class="quick-info-value salary">${city.salary}</div></div>`;
+    quickHtml += '<div class="quick-info-card"><div class="quick-info-label">💰 平均薪资</div><div class="quick-info-value salary">' + escHtml(city.salary) + '</div></div>';
   }
   if (city.position) {
-    quickHtml += `<div class="quick-info-card"><div class="quick-info-label">🏙️ 城市定位</div><div class="quick-info-value" style="font-size:11px;font-weight:400;line-height:1.4">${city.position}</div></div>`;
+    quickHtml += '<div class="quick-info-card"><div class="quick-info-label">🏙️ 城市定位</div><div class="quick-info-value" style="font-size:11px;font-weight:400;line-height:1.4">' + escHtml(city.position) + '</div></div>';
   }
-  if (city.industries && city.industries.length > 0) {
-    quickHtml += `<div class="quick-info-card" style="grid-column:1/-1"><div class="quick-info-label">🏭 优势产业</div><div class="industry-tags-small">${city.industries.map(i => `<span class="industry-tag-small">${i}</span>`).join('')}</div></div>`;
+  if (city.industries && city.industries.length) {
+    quickHtml += '<div class="quick-info-card" style="grid-column:1/-1"><div class="quick-info-label">🏭 优势产业</div><div class="industry-tags-small">' +
+      city.industries.map(function (i) { return '<span class="industry-tag-small">' + escHtml(i) + '</span>'; }).join('') +
+      '</div></div>';
   }
   quickHtml += '</div><hr class="doc-divider">';
-  // 显示加载状态
+
   body.innerHTML = quickHtml + '<div class="doc-loading"><div class="doc-loading-spinner"></div>正在加载完整就业报告...</div>';
-  // 构建跳转链接
-  const basePath = getBasePath();
-  const href = `${basePath}/${city.slug}`;
-  btnGoto.href = href;
+  btnGoto.href = getBasePath() + '/' + city.slug;
   btnGoto.target = '_blank';
   footer.style.display = 'block';
   panel.classList.add('open');
-  // 异步加载完整文档
-  loadCityDoc(city).then(mdText => {
-    if (!mdText) {
-      body.innerHTML = quickHtml + `<div style="color:var(--text-muted);font-size:12px;padding:20px 0;text-align:center">暂无完整文档，请点击下方按钮查看知识库页面</div>`;
+
+  loadCityDoc(city).then(function (md) {
+    if (!md) {
+      body.innerHTML = quickHtml + '<div style="color:var(--text-muted);font-size:12px;padding:20px 0;text-align:center">暂无完整文档，请点击下方按钮查看知识库页面</div>';
       return;
     }
-    // 预处理：去除 frontmatter，转换 wikilinks
-    let processed = mdText.replace(/^---[\s\S]*?---\n?/, '');
-    processed = preprocessMarkdown(processed);
-    // 用 marked 渲染
-    const htmlContent = marked.parse(processed);
-    body.innerHTML = quickHtml + `<div class="doc-content">${htmlContent}</div>`;
+    body.innerHTML = quickHtml + '<div class="doc-content">' + renderMarkdown(md) + '</div>';
     body.scrollTop = 0;
   });
 }
@@ -777,12 +864,11 @@ function showDetail(city) {
 function hideDetail() {
   document.getElementById('detail-panel').classList.remove('open');
 }
-
 document.getElementById('panel-close').addEventListener('click', hideDetail);
 
 // ── 悬浮提示 ──
 function showTooltip(e, city) {
-  const tt = document.getElementById('tooltip');
+  var tt = document.getElementById('tooltip');
   document.getElementById('tt-name').textContent = city.name;
   document.getElementById('tt-level').textContent = city.level + (city.region ? ' · ' + city.region : '');
   tt.style.left = (e.clientX + 14) + 'px';
@@ -794,87 +880,70 @@ function hideTooltip() {
 }
 
 // ── 搜索 ──
-const searchInput = document.getElementById('search-input');
-const searchResults = document.getElementById('search-results');
+var searchInput = document.getElementById('search-input');
+var searchResults = document.getElementById('search-results');
 
-searchInput.addEventListener('input', function() {
-  const q = this.value.trim();
+searchInput.addEventListener('input', function () {
+  var q = this.value.trim();
   if (!q) { searchResults.classList.remove('show'); return; }
-  const matches = allCities.filter(c => c.name.includes(q)).slice(0, 10);
+  var matches = allCities.filter(function (c) { return c.name.indexOf(q) >= 0; }).slice(0, 10);
   if (!matches.length) { searchResults.classList.remove('show'); return; }
-  searchResults.innerHTML = matches.map(c => `
-    <div class="search-result-item" data-name="${c.name}">
-      <div class="city-dot" style="background:${LEVEL_COLORS[c.level] || '#636e72'}"></div>
-      <span>${c.name}</span>
-      <span style="color:var(--text-muted);font-size:11px;margin-left:auto">${c.level}</span>
-    </div>
-  `).join('');
+  searchResults.innerHTML = matches.map(function (c) {
+    return '<div class="search-result-item" data-name="' + escHtml(c.name) + '">' +
+      '<div class="city-dot" style="background:' + (LEVEL_COLORS[c.level] || '#636e72') + '"></div>' +
+      '<span>' + escHtml(c.name) + '</span>' +
+      '<span style="color:var(--text-muted);font-size:11px;margin-left:auto">' + escHtml(c.level) + '</span></div>';
+  }).join('');
   searchResults.classList.add('show');
 });
 
-searchResults.addEventListener('click', function(e) {
-  const item = e.target.closest('.search-result-item');
+searchResults.addEventListener('click', function (e) {
+  var item = e.target.closest('.search-result-item');
   if (!item) return;
-  const city = allCities.find(c => c.name === item.dataset.name);
-    if (city) {
+  var city = allCities.find(function (c) { return c.name === item.dataset.name; });
+  if (city) {
     searchInput.value = city.name;
     searchResults.classList.remove('show');
     showDetail(city);
-    // 不自动缩放，避免城市点消失
   }
 });
 
-document.addEventListener('click', function(e) {
+document.addEventListener('click', function (e) {
   if (!e.target.closest('.search-wrap')) searchResults.classList.remove('show');
 });
 
 // ── 图例筛选 ──
-document.getElementById('legend').addEventListener('click', function(e) {
-  const item = e.target.closest('.legend-item');
+document.getElementById('legend').addEventListener('click', function (e) {
+  var item = e.target.closest('.legend-item');
   if (!item) return;
-  const level = item.dataset.level;
-  currentFilter = level;
-  document.querySelectorAll('.legend-item').forEach(el => el.classList.remove('active'));
+  currentFilter = item.dataset.level;
+  document.querySelectorAll('.legend-item').forEach(function (el) { el.classList.remove('active'); });
   item.classList.add('active');
-  filteredCities = level === '全部' ? [...allCities] : allCities.filter(c => c.level === level);
+  filteredCities = currentFilter === '全部' ? allCities.slice() : allCities.filter(function (c) { return c.level === currentFilter; });
   document.getElementById('stat-filtered').textContent = filteredCities.length;
   renderChart();
 });
 
 // ── 启动 ──
-// 动态加载依赖脚本，兼容 Quartz SPA 注入场景（直接 appendChild <script> 不会重新执行）
-function loadScript(src) {
-  return new Promise(function(resolve, reject) {
-    var s = document.createElement('script');
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = reject;
-    document.head.appendChild(s);
-  });
-}
-
 function bootstrap() {
-  var echartsReady = typeof echarts !== 'undefined';
-  var markedReady  = typeof marked  !== 'undefined';
-
-  var tasks = [];
-  if (!echartsReady) tasks.push(loadScript('./vendor/echarts.min.js'));
-  if (!markedReady)  tasks.push(loadScript('./vendor/marked.min.js'));
-
-  // 脚本与两份数据并行加载：原先城市/地图两次 fetch 串行，首屏要等三段
-  var citiesTask = fetch('./cities_data.json').then(function(r) { return r.json(); })
-    .catch(function(e) { console.error('城市数据加载失败:', e); return null; });
-  var geoTask = fetch('./china_geo.json').then(function(r) { return r.json(); })
-    .catch(function(e) { console.error('地图数据加载失败:', e); return null; });
-
-  Promise.all(tasks.concat([citiesTask, geoTask])).then(function(all) {
-    loadData(all[all.length - 2], all[all.length - 1]);
-  }).catch(function(e) {
-    console.error('依赖脚本加载失败:', e);
-    loadData(null, null);
-  });
+  if (!window.CITY_MAP) {
+    document.getElementById('map').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#8892a4;font-size:13px">地图数据加载失败，请刷新页面</div>';
+    return;
+  }
+  fetch('./cities_data.json')
+    .then(function (r) { return r.json(); })
+    .then(function (cities) {
+      allCities = cities;
+      filteredCities = cities.slice();
+      document.getElementById('stat-total').textContent = cities.length;
+      document.getElementById('stat-filtered').textContent = cities.length;
+      initMap(cities);
+    })
+    .catch(function (e) {
+      console.error('城市数据加载失败:', e);
+      document.getElementById('map').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#8892a4;font-size:13px">城市数据加载失败，请刷新页面</div>';
+    });
 }
-
 bootstrap();
 </script>
 </body>
