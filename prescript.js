@@ -124,4 +124,12 @@
     boot();
   }
   document.addEventListener("nav", function () { schedule(); injectBackLink(); });
+  /* 强制整页跳转到主站：Quartz router 会把同域跨目录链接当站内页做 SPA 替换，
+     导致目标站点的脚本不执行。捕获阶段截断事件，交给浏览器默认导航。 */
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    var a = t && t.closest ? t.closest('a[href*="langjian-knowledge"]') : null;
+    if (!a) return;
+    e.stopImmediatePropagation();
+  }, true);
 })();
